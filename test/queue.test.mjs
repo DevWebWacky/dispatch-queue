@@ -115,3 +115,86 @@ test('quota day follows the processing time at the UTC midnight boundary', async
   assert.equal(published.length, 2);
   assert.equal(queue.list().find(j => j.id === a3.id).status, 'queued');
 });
+
+function flakyPublisher(failIds) {
+  const calls = [];
+  const publish = async job => {
+    calls.push(job.id);
+    if (failIds.has(job.id)) throw new Error('vendor said no');
+  };
+  return { publish, calls };
+}
+
+test('a rejection is recorded, job stays queued, and other jobs still run', async () => {
+  const failIds = new Set(['1']);
+  const { publish, calls } = flakyPublisher(failIds);
+  const { queue } = makeQueue({ publish });
+  const bad = queue.enqueue({ workspaceId: 'w', requestId: 'bad', destination: 'd', scheduledAt: T0 });
+  const good = queue.enqueue({ workspaceId: 'w', requestId: 'good', destination: 'd', scheduledAt: T0 + 1 });
+
+  await queue.processDue(T0 + HOUR);
+
+  const rows = queue.list();
+  const badRow = rows.find(j => j.id === bad.id);
+  const goodRow = rows.find(j => j.id === good.id);
+  assert.equal(badRow.status, 'queued');
+  assert.equal(badRow.attempts, 1);
+  assert.equal(badRow.lastError, 'vendor said no');
+  assert.equal(goodRow.status, 'sent');
+  assert.deepEqual(calls, [bad.id, good.id]);
+});
+
+test('a job becomes failed on its third failed attempt and is never retried again', async () => {
+  const { publish, calls } = flakyPublisher(new Set(['1']));
+  const { queue } = makeQueue({ publish });
+  queue.enqueue({ workspaceId: 'w', requestId: 'bad', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + 1 * HOUR);
+  await queue.processDue(T0 + 2 * HOUR);
+  assert.equal(queue.list()[0].status, 'queued'); // only 2 failures so far
+
+  await queue.processDue(T0 + 3 * HOUR);
+  assert.equal(queue.list()[0].status, 'failed');
+  assert.equal(queue.list()[0].attempts, 3);
+
+  await queue.processDue(T0 + 4 * HOUR);
+  assert.equal(calls.length, 3); // no 4th attempt
+});
+
+test('a job is tried at most once per processDue call', async () => {
+  const { publish, calls } = flakyPublisher(new Set(['1']));
+  const { queue } = makeQueue({ publish });
+  queue.enqueue({ workspaceId: 'w', requestId: 'bad', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + HOUR);
+  assert.equal(calls.length, 1);
+  assert.equal(queue.list()[0].attempts, 1);
+});
+
+test('a later success clears the old error and counts every attempt', async () => {
+  const failIds = new Set(['1']);
+  const { publish } = flakyPublisher(failIds);
+  const { queue } = makeQueue({ publish });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + HOUR);
+  assert.equal(queue.list()[0].lastError, 'vendor said no');
+
+  failIds.delete('1');
+  await queue.processDue(T0 + 2 * HOUR);
+
+  const row = queue.list()[0];
+  assert.equal(row.status, 'sent');
+  assert.equal(row.attempts, 2);
+  assert.equal(row.lastError, null);
+});
+
+test('failed attempts consume no daily quota', async () => {
+  const { publish } = flakyPublisher(new Set(['1']));
+  const { queue } = makeQueue({ dailyLimit: 1, publish });
+  queue.enqueue({ workspaceId: 'w', requestId: 'bad', destination: 'd', scheduledAt: T0 });
+  const good = queue.enqueue({ workspaceId: 'w', requestId: 'good', destination: 'd', scheduledAt: T0 + 1 });
+
+  await queue.processDue(T0 + HOUR);
+  assert.equal(queue.list().find(j => j.id === good.id).status, 'sent');
+});

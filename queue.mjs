@@ -51,7 +51,7 @@ export function createQueue({ dailyLimit, publish }) {
       }
     }
 
-    for (const job of due) {
+        for (const job of due) {
       if ((sentToday.get(job.workspaceId) ?? 0) >= dailyLimit) continue;
 
       job.attempts += 1;
@@ -59,11 +59,11 @@ export function createQueue({ dailyLimit, publish }) {
         await publish({ ...job });
         job.status = 'sent';
         job.sentAt = now;
+        job.lastError = null;
         sentToday.set(job.workspaceId, (sentToday.get(job.workspaceId) ?? 0) + 1);
       } catch (error) {
         job.lastError = error instanceof Error ? error.message : String(error);
-        if (job.attempts > MAX_ATTEMPTS) job.status = 'failed';
-        throw error;
+        if (job.attempts >= MAX_ATTEMPTS) job.status = 'failed';
       }
     }
   }
