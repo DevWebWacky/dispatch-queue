@@ -5,7 +5,9 @@ export function createQueue({ dailyLimit, publish }) {
   let nextId = 1;
 
   function enqueue({ workspaceId, requestId, destination, scheduledAt }) {
-    const existing = jobs.find(job => job.requestId === requestId);
+    const existing = jobs.find(
+      job => job.workspaceId === workspaceId && job.requestId === requestId
+);
     if (existing) return { ...existing };
 
     const job = {
