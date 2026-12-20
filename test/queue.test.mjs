@@ -281,3 +281,89 @@ test('a job cancelled mid-pass is not published', async () => {
   assert.deepEqual(calls, ['1']);
   assert.equal(queue.list()[1].status, 'cancelled');
 });
+
+test('replay after the job was sent returns the existing row', async () => {
+  const { queue } = makeQueue();
+  const first = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  await queue.processDue(T0 + HOUR);
+
+  const replay = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'other', scheduledAt: T0 + DAY });
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.status, 'sent');
+  assert.equal(replay.destination, 'd');
+  assert.equal(replay.scheduledAt, T0);
+  assert.equal(queue.list().length, 1);
+});
+
+test('replay after cancellation returns the cancelled row', () => {
+  const { queue } = makeQueue();
+  const first = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  queue.cancel(first.id);
+
+  const replay = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'other', scheduledAt: T0 + DAY });
+  assert.equal(replay.id, first.id);
+  assert.equal(replay.status, 'cancelled');
+  assert.equal(queue.list().length, 1);
+});
+
+test('list and enqueue return detached snapshots, in enqueue order', () => {
+  const { queue } = makeQueue();
+  const returned = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 + HOUR });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r2', destination: 'd', scheduledAt: T0 });
+
+  returned.status = 'sent';
+  const snapshot = queue.list();
+  snapshot[0].status = 'failed';
+  snapshot[0].destination = 'hacked';
+
+  const fresh = queue.list();
+  assert.equal(fresh[0].status, 'queued');
+  assert.equal(fresh[0].destination, 'd');
+  assert.deepEqual(fresh.map(j => j.requestId), ['r1', 'r2']); // enqueue order, not time order
+});
+
+test('cancel returns false for unknown, sent, failed and already-cancelled jobs', async () => {
+  const { publish } = flakyPublisher(new Set(['2']));
+  const { queue } = makeQueue({ publish });
+  const sent = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  const bad = queue.enqueue({ workspaceId: 'w', requestId: 'r2', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + 1 * HOUR);
+  await queue.processDue(T0 + 2 * HOUR);
+  await queue.processDue(T0 + 3 * HOUR);
+
+  assert.equal(queue.cancel(sent.id), false); // sent
+  assert.equal(queue.cancel(bad.id), false);  // failed
+  assert.equal(queue.cancel('999'), false);   // unknown
+
+  const fresh = queue.enqueue({ workspaceId: 'w', requestId: 'r3', destination: 'd', scheduledAt: T0 });
+  assert.equal(queue.cancel(fresh.id), true);
+  assert.equal(queue.cancel(fresh.id), false); // already cancelled
+});
+
+test('a publisher that throws synchronously is handled like a rejection', async () => {
+  const { queue } = makeQueue({ publish: () => { throw new Error('sync boom'); } });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + HOUR);
+  const row = queue.list()[0];
+  assert.equal(row.status, 'queued');
+  assert.equal(row.lastError, 'sync boom');
+});
+
+test('a failure in one call does not jam later overlapping calls', async () => {
+  const gate = deferred();
+  let calls = 0;
+  const { queue } = makeQueue({
+    publish: async () => { calls += 1; await gate.promise; throw new Error('fail'); },
+  });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+
+  const p1 = queue.processDue(T0 + HOUR);
+  const p2 = queue.processDue(T0 + HOUR); // same logical time, may retry after p1 finishes
+  gate.resolve();
+  await Promise.all([p1, p2]);
+
+  assert.equal(calls, 2);
+  assert.equal(queue.list()[0].attempts, 2);
+});
