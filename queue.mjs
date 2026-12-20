@@ -49,7 +49,7 @@ export function createQueue({ dailyLimit, publish }) {
   async function runPass(now) {
     const due = jobs
       .filter(job => job.status === 'queued' && job.scheduledAt <= now)
-      .sort((a, b) => a.scheduledAt - b.scheduledAt || Number(a.id) - Number(b.id));
+      .sort((a, b) => a.scheduledAt - b.scheduledAt);
 
     const today = utcDay(now);
     const sentToday = new Map();

@@ -79,6 +79,12 @@ needed on top of (1).
 snapshots from `list()` and `enqueue()`, enqueue ordering in `list()`, and a
 publisher that throws synchronously. These passed from the start.
 
+**Ordering tie-break:** the sort originally broke ties with `Number(id)`,
+which depends on the ID format. The `jobs` array is already in enqueue
+order and JavaScript's sort is stable, so I sort by `scheduledAt` only and
+let array position break ties. The "scheduled time, then enqueue order"
+test guards this.
+
 ## Tradeoffs and what is not covered
 
 - **Design choice:** `processDue` no longer rejects on publisher errors.
@@ -92,6 +98,9 @@ publisher that throws synchronously. These passed from the start.
 - **Not covered:** publisher timeouts with unknown outcome (out of scope per
   the brief), input validation (inputs are well formed), and performance:
   lookups are linear scans, fine for this size.
+- **Re-entrancy:** serialized passes mean a publisher that awaits
+  `processDue` from inside itself would wait forever (confirmed with a
+  quick script). The brief does not require this, so I left it.
 
 ## Tools used
 
