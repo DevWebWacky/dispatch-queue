@@ -61,13 +61,17 @@ open by a promise gate.
 while sending, a job cancelled mid-pass is skipped.
 **Observed:** the same job was published twice, the limit was exceeded, status
 stayed `queued` during publishing, and mid-pass cancels were ignored.
-**Change:** calls are chained on a promise (`tail`) so they run one at a time,
-each finishing its own full pass. Jobs are set to `sending` before publishing,
-and the loop re-checks `status === 'queued'` before each job. A failed call
-cannot block later ones.
-**Test:** four gate-based tests, all failed before the fix. A further test
-checks that overlapping calls at the same time can retry a failure after the
-first call finishes.
+**Change:** two mechanisms. (1) Jobs are set to `sending` before publishing,
+and the loop re-checks `status === 'queued'` before each job. This stops the
+same job being published twice and makes `cancel` return false mid-send.
+(2) Calls are chained on a promise (`tail`) so they run one at a time, each
+finishing its own full pass. This keeps the daily quota and the retry rule
+correct across overlapping calls. A failed call cannot block later ones.
+**Test:** four gate-based tests, all failed against the original code. A
+further test checks that overlapping calls at the same time can retry a
+failure after the first call finishes. Removing only the serialization line
+makes the shared-limit and overlap-retry tests fail, which shows (2) is
+needed on top of (1).
 
 ## 6. Other behaviour locked in with tests
 
@@ -91,12 +95,16 @@ publisher that throws synchronously. These passed from the start.
 
 ## Tools used
 
-I used Claude as a pair-programmer: it explained each bug and proposed code
-and tests, and I typed them in myself. I checked its output by running the
+I used Claude as a pair-coder. After I found the bugs, it explained each bug and gave a proposed code
+and tests, and I reviewed them manually before usage. I checked its output by running the
 tests before each fix (to see them fail for the expected reason) and after
 (to see them pass), and by reading each change against the requirements.
-I also removed the serialisation line temporarily to confirm the concurrency
-tests fail without it, then restored it.
+I also temporarily removed the serialisation line to confirm the tests catch
+it, the shared-daily-limit test and the overlap-retry test failed without it,
+then passed again after I restored it. The "published only once" test still
+passed in that experiment, because the `sending` status alone already stops a
+second call from picking up the same job. Serialization is what keeps the
+shared quota and the retry rule correct. VScode was used as the IDE
 
 ## If I had more time
 
