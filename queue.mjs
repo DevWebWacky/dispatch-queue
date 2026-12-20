@@ -1,4 +1,6 @@
 const MAX_ATTEMPTS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const utcDay = ms => Math.floor(ms / DAY_MS);
 
 export function createQueue({ dailyLimit, publish }) {
   const jobs = [];
@@ -36,21 +38,28 @@ export function createQueue({ dailyLimit, publish }) {
     return jobs.map(job => ({ ...job }));
   }
 
-  async function processDue(now) {
+    async function processDue(now) {
     const due = jobs
       .filter(job => job.status === 'queued' && job.scheduledAt <= now)
       .sort((a, b) => a.scheduledAt - b.scheduledAt || Number(a.id) - Number(b.id));
 
-    let sent = jobs.filter(job => job.status === 'sent').length;
+    const today = utcDay(now);
+    const sentToday = new Map();
+    for (const job of jobs) {
+      if (job.status === 'sent' && utcDay(job.sentAt) === today) {
+        sentToday.set(job.workspaceId, (sentToday.get(job.workspaceId) ?? 0) + 1);
+      }
+    }
+
     for (const job of due) {
-      if (sent >= dailyLimit) return;
+      if ((sentToday.get(job.workspaceId) ?? 0) >= dailyLimit) continue;
 
       job.attempts += 1;
       try {
         await publish({ ...job });
         job.status = 'sent';
         job.sentAt = now;
-        sent += 1;
+        sentToday.set(job.workspaceId, (sentToday.get(job.workspaceId) ?? 0) + 1);
       } catch (error) {
         job.lastError = error instanceof Error ? error.message : String(error);
         if (job.attempts > MAX_ATTEMPTS) job.status = 'failed';

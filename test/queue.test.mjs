@@ -73,3 +73,45 @@ test('jobs run by scheduled time, then enqueue order', async () => {
   await queue.processDue(T0 + 2 * HOUR);
   assert.deepEqual(published.map(j => j.id), [earlyA.id, earlyB.id, late.id]);
 });
+
+const DAY = 24 * HOUR;
+
+test('limit is per workspace, and a full workspace does not block others', async () => {
+  const { queue, published } = makeQueue({ dailyLimit: 1 });
+  const a1 = queue.enqueue({ workspaceId: 'a', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  const a2 = queue.enqueue({ workspaceId: 'a', requestId: 'r2', destination: 'd', scheduledAt: T0 + 1 });
+  const b1 = queue.enqueue({ workspaceId: 'b', requestId: 'r1', destination: 'd', scheduledAt: T0 + 2 });
+
+  await queue.processDue(T0 + HOUR);
+
+  assert.deepEqual(published.map(j => j.id), [a1.id, b1.id]);
+  assert.equal(queue.list().find(j => j.id === a2.id).status, 'queued');
+});
+
+test('a new UTC day opens new capacity', async () => {
+  const { queue, published } = makeQueue({ dailyLimit: 1 });
+  queue.enqueue({ workspaceId: 'a', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  const a2 = queue.enqueue({ workspaceId: 'a', requestId: 'r2', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + HOUR);
+  await queue.processDue(T0 + 2 * HOUR); // same day, still full
+  assert.equal(published.length, 1);
+
+  await queue.processDue(T0 + DAY); // next UTC day
+  assert.equal(published.length, 2);
+  assert.equal(published[1].id, a2.id);
+});
+
+test('quota day follows the processing time at the UTC midnight boundary', async () => {
+  const midnight = Date.UTC(2027, 0, 6);
+  const { queue, published } = makeQueue({ dailyLimit: 1 });
+  queue.enqueue({ workspaceId: 'a', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  queue.enqueue({ workspaceId: 'a', requestId: 'r2', destination: 'd', scheduledAt: T0 });
+  const a3 = queue.enqueue({ workspaceId: 'a', requestId: 'r3', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(midnight - 1); // last millisecond of Jan 5
+  await queue.processDue(midnight);     // first millisecond of Jan 6
+
+  assert.equal(published.length, 2);
+  assert.equal(queue.list().find(j => j.id === a3.id).status, 'queued');
+});
