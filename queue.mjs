@@ -38,7 +38,15 @@ export function createQueue({ dailyLimit, publish }) {
     return jobs.map(job => ({ ...job }));
   }
 
-    async function processDue(now) {
+      let tail = Promise.resolve();
+
+  function processDue(now) {
+    const run = tail.then(() => runPass(now));
+    tail = run.catch(() => {});
+    return run;
+  }
+
+  async function runPass(now) {
     const due = jobs
       .filter(job => job.status === 'queued' && job.scheduledAt <= now)
       .sort((a, b) => a.scheduledAt - b.scheduledAt || Number(a.id) - Number(b.id));
@@ -51,9 +59,11 @@ export function createQueue({ dailyLimit, publish }) {
       }
     }
 
-        for (const job of due) {
+    for (const job of due) {
+      if (job.status !== 'queued') continue;
       if ((sentToday.get(job.workspaceId) ?? 0) >= dailyLimit) continue;
 
+      job.status = 'sending';
       job.attempts += 1;
       try {
         await publish({ ...job });
@@ -63,10 +73,9 @@ export function createQueue({ dailyLimit, publish }) {
         sentToday.set(job.workspaceId, (sentToday.get(job.workspaceId) ?? 0) + 1);
       } catch (error) {
         job.lastError = error instanceof Error ? error.message : String(error);
-        if (job.attempts >= MAX_ATTEMPTS) job.status = 'failed';
+        job.status = job.attempts >= MAX_ATTEMPTS ? 'failed' : 'queued';
       }
     }
   }
-
   return { enqueue, cancel, list, processDue };
 }

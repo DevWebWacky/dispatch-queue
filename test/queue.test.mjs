@@ -198,3 +198,86 @@ test('failed attempts consume no daily quota', async () => {
   await queue.processDue(T0 + HOUR);
   assert.equal(queue.list().find(j => j.id === good.id).status, 'sent');
 });
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(res => { resolve = res; });
+  return { promise, resolve };
+}
+
+test('overlapping processDue calls publish a job only once', async () => {
+  const gate = deferred();
+  const calls = [];
+  const { queue } = makeQueue({
+    publish: async job => { calls.push(job.id); await gate.promise; },
+  });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+
+  const p1 = queue.processDue(T0 + HOUR);
+  const p2 = queue.processDue(T0 + HOUR);
+  gate.resolve();
+  await Promise.all([p1, p2]);
+
+  assert.deepEqual(calls, ['1']);
+  assert.equal(queue.list()[0].attempts, 1);
+});
+
+test('overlapping calls respect the same daily limit', async () => {
+  const gate = deferred();
+  const calls = [];
+  const { queue } = makeQueue({
+    dailyLimit: 1,
+    publish: async job => { calls.push(job.id); await gate.promise; },
+  });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r2', destination: 'd', scheduledAt: T0 });
+
+  const p1 = queue.processDue(T0 + HOUR);
+  const p2 = queue.processDue(T0 + HOUR);
+  gate.resolve();
+  await Promise.all([p1, p2]);
+
+  assert.equal(calls.length, 1);
+});
+
+test('cancel returns false once a job is being sent', async () => {
+  const gate = deferred();
+  const started = deferred();
+  const { queue } = makeQueue({
+    publish: async () => { started.resolve(); await gate.promise; },
+  });
+  const job = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+
+  const p = queue.processDue(T0 + HOUR);
+  await started.promise;
+
+  assert.equal(queue.list()[0].status, 'sending');
+  assert.equal(queue.cancel(job.id), false);
+
+  gate.resolve();
+  await p;
+  assert.equal(queue.list()[0].status, 'sent');
+});
+
+test('a job cancelled mid-pass is not published', async () => {
+  const gate = deferred();
+  const started = deferred();
+  const calls = [];
+  const { queue } = makeQueue({
+    publish: async job => {
+      calls.push(job.id);
+      if (job.id === '1') { started.resolve(); await gate.promise; }
+    },
+  });
+  queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+  const second = queue.enqueue({ workspaceId: 'w', requestId: 'r2', destination: 'd', scheduledAt: T0 + 1 });
+
+  const p = queue.processDue(T0 + HOUR);
+  await started.promise;
+  assert.equal(queue.cancel(second.id), true);
+
+  gate.resolve();
+  await p;
+  assert.deepEqual(calls, ['1']);
+  assert.equal(queue.list()[1].status, 'cancelled');
+});
