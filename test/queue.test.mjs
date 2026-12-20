@@ -36,3 +36,40 @@ test('replay in same workspace returns the existing job unchanged', () => {
   assert.equal(replay.scheduledAt, T0);
   assert.equal(queue.list().length, 1);
 });
+
+test('a job scheduled exactly at now is due', async () => {
+  const { queue, published } = makeQueue();
+  const job = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0);
+  assert.deepEqual(published.map(j => j.id), [job.id]);
+});
+
+test('future jobs are not published', async () => {
+  const { queue, published } = makeQueue();
+  queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 + 1 });
+
+  await queue.processDue(T0);
+  assert.equal(published.length, 0);
+  assert.equal(queue.list()[0].status, 'queued');
+});
+
+test('cancelled jobs never reach the publisher', async () => {
+  const { queue, published } = makeQueue();
+  const job = queue.enqueue({ workspaceId: 'w', requestId: 'r1', destination: 'd', scheduledAt: T0 });
+
+  assert.equal(queue.cancel(job.id), true);
+  await queue.processDue(T0 + HOUR);
+  assert.equal(published.length, 0);
+  assert.equal(queue.list()[0].status, 'cancelled');
+});
+
+test('jobs run by scheduled time, then enqueue order', async () => {
+  const { queue, published } = makeQueue();
+  const late = queue.enqueue({ workspaceId: 'w', requestId: 'late', destination: 'd', scheduledAt: T0 + HOUR });
+  const earlyA = queue.enqueue({ workspaceId: 'w', requestId: 'a', destination: 'd', scheduledAt: T0 });
+  const earlyB = queue.enqueue({ workspaceId: 'w', requestId: 'b', destination: 'd', scheduledAt: T0 });
+
+  await queue.processDue(T0 + 2 * HOUR);
+  assert.deepEqual(published.map(j => j.id), [earlyA.id, earlyB.id, late.id]);
+});
